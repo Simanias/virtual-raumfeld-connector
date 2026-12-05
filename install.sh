@@ -60,7 +60,15 @@ mkdir -p "$TOOLS"
 if [ "$RESUME" = 0 ]; then
   c "0) Checks + base packages"
   arch=$(dpkg --print-architecture 2>/dev/null || uname -m)
-  case "$arch" in armhf|armv7l) echo "  arch $arch OK";; *) echo "  WARNING: expected 32-bit armhf, found '$arch' — the rootfs may not run.";; esac
+  case "$arch" in
+    armhf|armv7l) echo "  arch $arch OK" ;;
+    *) if grep -qs '^enabled' /proc/sys/fs/binfmt_misc/qemu-arm; then
+         echo "  arch $arch: the ARM firmware runs through qemu (binfmt) — fine for an Expand, not for a Connector"
+       else
+         echo "  WARNING: expected 32-bit armhf, found '$arch' — the rootfs may not run (on x86, install qemu-user-static"
+         echo "           on the machine itself, or on the Proxmox host for a container)"
+       fi ;;
+  esac
   apt-get update -qq && apt-get install -y -qq alsa-utils curl xz-utils python3-dbus python3-gi coreutils util-linux >/dev/null
   echo "  ok"
 

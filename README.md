@@ -6,7 +6,7 @@ its **own DAC** — shows up as a full Raumfeld renderer/room in the Raumfeld ap
 Or run the Raumfeld **Expand** firmware instead: a Pi without audio that can be the **host** of your
 Raumfeld system (see [Virtual Expand](#virtual-expand-a-raumfeld-host)).
 
-## Install (Raspberry Pi OS 32-bit Lite)
+## Install (Raspberry Pi OS 32-bit Lite; an Expand also in an x86 container)
 ```bash
 wget -qO- https://raw.githubusercontent.com/Simanias/virtual-raumfeld-connector/main/install.sh | sudo bash
 ```
@@ -70,6 +70,20 @@ Expand 2 firmware (hardware id 15) on a Pi: a wired host with plenty of memory, 
 - Logs: `/tmp/vc-master.log` (all host processes: config service, music library, stream relay).
 - Firmware updates, rollback and `vc-down.sh` work as for the Connector; the folders are `/opt/rfexpand`,
   `/opt/rfexpand.prev`.
+
+### In a Proxmox container (x86)
+An Expand has no audio, so it doesn't need a Pi: it also runs in a container on an x86 server, with the
+ARM firmware translated by qemu. Tested on Proxmox VE 9 with a Debian 12 container:
+
+1. On the Proxmox host: `apt install qemu-user-static` (registers ARM binaries with the kernel, for the
+   host and all containers).
+2. Create a **privileged** container with `features: nesting=1,mount=cifs` (the firmware mounts your
+   music share itself), on the same bridge as your Raumfeld devices, with a fixed IP. 2 cores and 1 GB is
+   more than enough: idle, the firmware uses about 200 MB and hardly any CPU.
+3. In the container: `VC_DEVICE=expand bash install.sh` (or run the one-line install and choose Expand).
+
+The container has no WiFi; the firmware logs that it uses a dummy WiFi address for its device secret
+instead, and runs and joins your system as normal.
 
 ## Firmware & copyright
 This repo contains **only our own tooling** — no Teufel firmware. On install, the Connector or Expand firmware is
