@@ -1,5 +1,5 @@
 #!/bin/bash
-# Firmware update for the Virtual Raumfeld Connector.
+# Firmware update for the Virtual Raumfeld Connector / Expand.
 # A real device flashes the update with a kexec'd update kernel; that can't work on a Pi. Instead the new
 # firmware is extracted next to the current one, the device's identity and settings (var/raumfeld-1.0)
 # are carried over, the folders are swapped and the stack is restarted (vc-up.sh prepares the fresh
@@ -13,9 +13,8 @@
 #   sudo bash vc-update.sh --rollback       go back to the previous firmware
 set -u
 TOOLS=${TOOLS:-/opt/virtualtools}
-ROOT=${ROOT:-/opt/rfconnector}
+. "$TOOLS/vc-device.sh" 2>/dev/null || { ROOT=${ROOT:-/opt/rfconnector}; HWID=9; }   # ROOT, HWID (Connector or Expand)
 NEW="$ROOT.new"; PREV="$ROOT.prev"
-HWID=9
 UPDATES_HOST="updates.raumfeld.com"
 REQ="$ROOT/tmp/vc-update-request"          # written by our kexec stand-in (see vc-up.sh)
 log(){ echo "vc-update: $*"; logger -t vc-update -- "$*" 2>/dev/null || true; }
@@ -75,11 +74,16 @@ fi
 log "extracting $(basename "$BLOB") ..."
 rm -rf "$NEW"; mkdir -p "$NEW"
 xz -d < "$BLOB" | tar -x -C "$NEW" || die "extracting failed"
-newv=$(ver "$NEW"); [ -n "$newv" ] && [ -x "$NEW/raumfeld/master-process/master-process" ] || die "not a Connector firmware"
-python3 "$TOOLS/vc-renderer-libs.py" "$NEW" /tmp/vc-update-libcheck >/dev/null 2>&1 \
-  && log "renderer patches apply to $newv" \
-  || log "note: renderer patches do not apply to $newv — the renderer will run in basic mode (no EQ/LED)"
-rm -rf /tmp/vc-update-libcheck
+newv=$(ver "$NEW"); [ -n "$newv" ] && [ -x "$NEW/raumfeld/master-process/master-process" ] || die "not a Raumfeld firmware"
+if [ "$HWID" = 15 ]; then                   # an Expand firmware has no renderer, a Connector firmware does
+  [ ! -d "$NEW/raumfeld/renderer" ] || die "this is not an Expand firmware"
+else
+  [ -d "$NEW/raumfeld/renderer" ] || die "this is not a Connector firmware"
+  python3 "$TOOLS/vc-renderer-libs.py" "$NEW" /tmp/vc-update-libcheck >/dev/null 2>&1 \
+    && log "renderer patches apply to $newv" \
+    || log "note: renderer patches do not apply to $newv — the renderer will run in basic mode (no EQ/LED)"
+  rm -rf /tmp/vc-update-libcheck
+fi
 if [ "$CHECK" = 1 ]; then
   log "check ok: firmware $newv (installed: $(ver "$ROOT")) — nothing changed"; rm -rf "$NEW"; exit 0
 fi

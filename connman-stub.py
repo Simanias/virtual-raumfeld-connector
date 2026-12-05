@@ -5,6 +5,7 @@
 #   - an ethernet service when a cable is plugged in, wifi services from a real scan
 #   - Tethering on the wifi technology starts a real "Raumfeld Setup" access point (and stops it again,
 #     restoring the previous wifi connection); a safety timeout ends it if the setup never completes
+#     (except an Expand's "bridged-ap" WiFi extender network: reported as up, not started)
 #   - Connect on a wifi service asks master-process' agent for the passphrase and connects with nmcli
 # Ethernet is never touched; wifi is only touched during a setup started by the firmware.
 #
@@ -67,6 +68,7 @@ class Net:
         self.ap_up = False        # whether our access point is really up
         self.prev_wifi = None     # NetworkManager connection active on wlan0 before the AP
         self.failed = {}          # service path -> error after a failed connect
+        self.blip_until = 0       # until then the cable is reported as disconnected (see Technology.tether)
         self.setup_seen = False   # a setup started (first scan): report the real networks from now on
 
     def eth_present(self):
@@ -98,9 +100,11 @@ class Net:
     def services(self):
         """[(path, props)] like ConnMan: connected first, ethernet before wifi."""
         out = []
+        blip = time.time() < self.blip_until
         if self.eth_present():
-            ip = ipv4(ETH)
-            out.append((self.eth_path(), self.props("ethernet", "Wired", ETH, ip, "online" if ip else "ready")))
+            ip = None if blip else ipv4(ETH)
+            out.append((self.eth_path(), self.props("ethernet", "Wired", ETH, ip,
+                        "idle" if blip else ("online" if ip else "ready"))))
         cur = self.current_ssid()
         seen = set()
         nets = sorted(self.scan, key=lambda n: -n["strength"])
@@ -126,7 +130,7 @@ class Net:
             if path in self.failed: p["Error"] = dbus.String(self.failed[path])
             out.append((path, p))
         out.sort(key=lambda s: 0 if str(s[1]["State"]) in ("online", "ready") else 1)
-        if not any(str(p["State"]) == "online" for _, p in out):
+        if not blip and not any(str(p["State"]) == "online" for _, p in out):
             # fallback (no NetworkManager, or detection failed): report the interface with the default
             # route as an online wired service, as the stub always did — master-process needs one
             _, rt = sh("ip", "-4", "route", "show", "default", timeout=5)
@@ -320,6 +324,12 @@ class Service(dbus.service.Object):
     def PropertyChanged(self, name, value): pass
     def set_state(self, state): self.PropertyChanged("State", dbus.String(state))
 
+def eth_changed():
+    """Signal the cable service's State and IPv4 on its own object (the firmware follows its target network there)."""
+    path = NET.eth_path(); props = NET.find(path); svc = SERVICES.get(path)
+    if svc is None or props is None: return
+    svc.PropertyChanged("State", props["State"]); svc.PropertyChanged("IPv4", props["IPv4"])
+
 class Technology(dbus.service.Object):
     def __init__(self, bus, path, typ, name, extra):
         dbus.service.Object.__init__(self, bus, path); self.typ = typ; self.state = dict(extra, Name=name, Type=typ)
@@ -354,6 +364,20 @@ class Technology(dbus.service.Object):
     def PropertyChanged(self, name, value): pass
 
     def tether(self, on, ok):
+        if self.state.get("TetheringMode") == "bridged-ap" and os.environ.get("VC_BRIDGED_AP") != "1":
+            # an Expand extends the WiFi with its own network, bridged to the LAN. A Pi doesn't: the firmware
+            # is told the network is up (it is only needed for that), but no WiFi network is started
+            log("WiFi extender network %s: not started on the Pi" % ("requested" if on else "off"))
+            if on:
+                # on a real Expand the LAN connection is briefly re-established when the network is bridged,
+                # and the firmware waits for that (target network disconnected -> connected) before it goes on,
+                # e.g. when it becomes the host: report the cable as disconnected for a moment
+                NET.blip_until = time.time() + 3
+                MGR.announce(); eth_changed()
+                GLib.timeout_add(3500, lambda: (MGR.announce(), eth_changed(), False)[2])
+            p = self.props()
+            self.PropertyChanged("Tethering", p["Tethering"]); self.PropertyChanged("Connected", p["Connected"])
+            MGR.announce(); return ok()
         NET.tethering = on
         if on: NET.setup_seen = True
         def report(res):

@@ -14,7 +14,7 @@
 # system-id  (optional) only needed to force a specific system; normally leave it out.
 set -u
 TOOLS=${TOOLS:-/opt/virtualtools}
-ROOT=${ROOT:-/opt/rfconnector}
+. "$TOOLS/vc-device.sh" 2>/dev/null || { ROOT=${ROOT:-/opt/rfconnector}; HWID=9; }   # ROOT, HWID (Connector or Expand)
 if [ "${1:-}" = "--app" ]; then
   [ "$(id -u)" = 0 ] || { echo "Run as root (sudo)."; exit 1; }
   D="$ROOT/var/raumfeld-1.0"; LOG=/tmp/vc-master.log

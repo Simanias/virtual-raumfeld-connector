@@ -10,7 +10,8 @@ last=""
 # during a setup with the Raumfeld app the WiFi is the "Raumfeld Setup" access point (192.168.0.1):
 # that is not a network change — restarting then would end the setup
 setup_ap(){ nmcli -t -f NAME con show --active 2>/dev/null | grep -qx "vc-setup-ap"; }
-ROOT=${ROOT:-/opt/rfconnector}; TOOLS=${TOOLS:-/opt/virtualtools}
+TOOLS=${TOOLS:-/opt/virtualtools}
+. "$TOOLS/vc-device.sh" 2>/dev/null || { ROOT=${ROOT:-/opt/rfconnector}; HWID=9; }   # ROOT, HWID (Connector or Expand)
 while true; do
   # firmware update started from the Raumfeld app: our kexec stand-in left a request (see vc-up.sh)
   if [ -f "$ROOT/tmp/vc-update-request" ] && ! systemctl -q is-active vc-firmware-update; then
