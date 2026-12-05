@@ -3,11 +3,15 @@
 Run the Raumfeld **Connector** firmware (userspace) in a chroot on a Raspberry Pi, so the Pi — with
 its **own DAC** — shows up as a full Raumfeld renderer/room in the Raumfeld app and compatible with Raumfeld multiroom.
 
+Or run the Raumfeld **Expand** firmware instead: a Pi without audio that can be the **host** of your
+Raumfeld system (see [Virtual Expand](#virtual-expand-a-raumfeld-host)).
+
 ## Install (Raspberry Pi OS 32-bit Lite)
 ```bash
 wget -qO- https://raw.githubusercontent.com/Simanias/virtual-raumfeld-connector/main/install.sh | sudo bash
 ```
-The installer asks only one thing, the **audio output**: an external/USB DAC, the onboard 3.5 mm jack,
+The installer first asks whether the Pi becomes a **Connector** (a room) or an **Expand** (a host, see
+[Virtual Expand](#virtual-expand-a-raumfeld-host)). For a Connector it then asks the **audio output**: an external/USB DAC, the onboard 3.5 mm jack,
 HDMI, or enable a DAC HAT overlay (then it reboots once and continues by itself). With a DAC the onboard
 jack is switched off; set `VC_KEEP_ONBOARD=1` to keep it. The choice is stored by card *name*, so it
 survives card renumbering.
@@ -40,23 +44,49 @@ After that everything runs and **starts automatically on reboot**.
 In the app the device shows up with model **Virtual Connector**; its player follows the standard Raumfeld
 naming, `Connector <room name>` (like `Speaker Bar` or `Connector Kitchen`).
 
-Headless/non-interactive: `VC_CARD=<card name>` or `VC_OVERLAY=<overlay>`, `VC_SETUP=app|auto`,
+Headless/non-interactive: `VC_DEVICE=connector|expand`, `VC_CARD=<card name>` or `VC_OVERLAY=<overlay>`, `VC_SETUP=app|auto`,
 `VC_ROOM="<name>"` (with `auto`), `VC_HOST=<ip>|none` (only used when auto-discovery fails; `VC_DEBUG=1`
 for a trace).
 
+## Virtual Expand (a Raumfeld host)
+The Raumfeld system runs on one device, the **host**: it keeps the rooms and settings, indexes your music
+library and passes every stream on to the devices in a room. Any Raumfeld device can be the host, and
+Teufel's **Expand** is a device built just for that, with no audio of its own. A Virtual Expand runs the
+Expand 2 firmware (hardware id 15) on a Pi: a wired host with plenty of memory, whose logs you can read.
+
+- Install: choose **Expand** in the installer (or `VC_DEVICE=expand`). No sound card is needed. The firmware
+  goes to `/opt/rfexpand`, and `vc.conf` gets `VC_DEVICE=expand`.
+- If the installer finds your Raumfeld host, the Pi joins your system as an ordinary device by itself.
+  The app's setup isn't needed for that, and isn't offered for it either.
+- **Make it the host** in the Raumfeld app: change the host configuration and pick the **Raumfeld Expand**.
+  The app shows it with the name of the real device type, so **switch a real Expand off first** if you
+  have one: otherwise there are two with the same name. The host list only shows devices that are
+  already in your system.
+- Give it a **cable** and a fixed IP: your whole Raumfeld system depends on its host.
+- A real Expand also extends your WiFi with a network of its own (shown in the app with its name, password
+  and channel). The Pi doesn't: it tells the firmware that network is up but starts nothing, so those
+  settings have no effect.
+- A Pi is either a Connector or an Expand, not both: they are two separate firmwares.
+- Logs: `/tmp/vc-master.log` (all host processes: config service, music library, stream relay).
+- Firmware updates, rollback and `vc-down.sh` work as for the Connector; the folders are `/opt/rfexpand`,
+  `/opt/rfexpand.prev`.
+
 ## Firmware & copyright
-This repo contains **only our own tooling** — no Teufel firmware. On install, the Connector firmware is
-fetched **directly from Teufel's official update server** (`updates.raumfeld.com`, hardware id 9) and
+This repo contains **only our own tooling** — no Teufel firmware. On install, the Connector or Expand firmware is
+fetched **directly from Teufel's official update server** (`updates.raumfeld.com`, hardware id 9 or 15) and
 the rootfs is extracted locally. We don't redistribute protected firmware; every user obtains it themselves.
 
 ## How it works
-- Universal AM33xx rootfs (armhf) in a chroot at `/opt/rfconnector`.
-- `hardwared`/`master-process` run **virtualised** (`RAUMFELD_VIRTUALISED_HARDWARE_ID=9`, no MCU/STA350).
+- Universal AM33xx rootfs (armhf) in a chroot at `/opt/rfconnector` (an Expand: `/opt/rfexpand`).
+- `hardwared`/`master-process` run **virtualised** (`RAUMFELD_VIRTUALISED_HARDWARE_ID=9`, an Expand 15;
+  no MCU/STA350).
 - A **ConnMan D-Bus stub** (`connman-stub.py`) replaces the firmware's own `connmand` and translates to
   the Pi's NetworkManager: it reports the real cable and WiFi networks, starts the "Raumfeld Setup" access
   point when the firmware asks for it, and connects to the WiFi network chosen in the app. Outside a
   setup it never changes the Pi's network. Installs from before the app setup keep working: their
-  connection is still reported the way it was then.
+  connection is still reported the way it was then. An Expand's WiFi extender network is reported as up
+  but not started; the brief LAN reconnect a real Expand does when it bridges that network is simulated,
+  because the firmware waits for it (e.g. when it becomes the host).
 - The **renderer** runs as a real Connector 2 (hardware id 9) but plays to a normal ALSA device (your
   DAC) instead of the virtual network sound card. For that it loads private, patched copies of two
   firmware libraries (`vc-renderer-libs.py`); the other firmware processes keep the originals.
@@ -129,7 +159,7 @@ firmware is kept in `/opt/rfconnector.prev`.
   firmware's own update path runs.
 
 ## Components
-`install.sh` · `vc-up.sh` / `vc-down.sh` · `vc-master.sh` · `connman-stub.py` · `vc-volume-bridge.py` · `vc-renderer-libs.py` ·
+`install.sh` · `vc-device.sh` · `vc-up.sh` / `vc-down.sh` · `vc-master.sh` · `connman-stub.py` · `vc-volume-bridge.py` · `vc-renderer-libs.py` ·
 `vc-ip-watch.sh` · `vc-setup.sh` · `vc-update.sh` · `vc-connector.service` · `vc-ip-watch.service` · `extract-connector-rootfs.sh`
 
 ## Managing it

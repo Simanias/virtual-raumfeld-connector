@@ -1,22 +1,22 @@
 #!/bin/bash
-# Virtual Raumfeld Connector — installer for Raspberry Pi OS 32-bit (armhf) Lite.
+# Virtual Raumfeld Connector / Expand — installer for Raspberry Pi OS 32-bit (armhf) Lite.
 #
 #   wget -qO- https://raw.githubusercontent.com/Simanias/virtual-raumfeld-connector/main/install.sh | sudo bash
 #
-# Runs the Raumfeld Connector firmware (userspace) in a chroot, with your own DAC as a full Raumfeld
-# renderer. The firmware is fetched from Teufel's official update server during installation.
+# Runs Raumfeld firmware (userspace) in a chroot, as one of:
+#   Connector  the Connector 2 firmware, with your own DAC as a full Raumfeld renderer (a room)
+#   Expand     the Expand 2 firmware: no audio, a Raumfeld host for your whole system
+# The firmware is fetched from Teufel's official update server during installation.
 # Can enable a DAC overlay and then continue automatically after a reboot (--resume).
 set -uo pipefail
 
 REPO_RAW="${VC_REPO_RAW:-https://raw.githubusercontent.com/Simanias/virtual-raumfeld-connector/main}"
 TOOLS=/opt/virtualtools
-ROOT=/opt/rfconnector
-HWID=9
 UPDATES_HOST="updates.raumfeld.com"
 CONF="$TOOLS/install.conf"
 RESUME_SVC=vc-install-resume
 SRCDIR="$(cd "$(dirname "${BASH_SOURCE[0]:-/dev/null}")" 2>/dev/null && pwd || echo /dev/null)"
-FILES="connman-stub.py vc-up.sh vc-down.sh vc-master.sh vc-volume-bridge.py vc-renderer-libs.py vc-ip-watch.sh vc-setup.sh vc-update.sh"
+FILES="vc-device.sh connman-stub.py vc-up.sh vc-down.sh vc-master.sh vc-volume-bridge.py vc-renderer-libs.py vc-ip-watch.sh vc-setup.sh vc-update.sh"
 SERVICES="vc-connector.service vc-ip-watch.service"
 RESUME=0; [ "${1:-}" = "--resume" ] && RESUME=1
 [ -n "${VC_DEBUG:-}" ] && set -x    # verbose trace for debugging
@@ -51,7 +51,7 @@ print(" ".join(sorted(seen)))
 PY
 }
 host_name(){ curl -sL --max-time 4 "http://$1:47365/getHostInfo" 2>/dev/null | sed -n 's:.*<hostName>\(.*\)</hostName>.*:\1:p'; }
-later(){ if [ "${SETUP:-app}" = auto ]; then echo "sudo bash $TOOLS/vc-setup.sh \"$ROOM\""; else echo "sudo bash $TOOLS/vc-setup.sh --app"; fi; }
+later(){ if [ "${SETUP:-app}" = auto ] || [ "${DEVICE:-}" = expand ]; then echo "sudo bash $TOOLS/vc-setup.sh \"$ROOM\""; else echo "sudo bash $TOOLS/vc-setup.sh --app"; fi; }
 
 [ "$(id -u)" = 0 ] || { echo "Run as root:  sudo bash install.sh"; exit 1; }
 mkdir -p "$TOOLS"
@@ -64,8 +64,16 @@ if [ "$RESUME" = 0 ]; then
   apt-get update -qq && apt-get install -y -qq alsa-utils curl xz-utils python3-dbus python3-gi coreutils util-linux >/dev/null
   echo "  ok"
 
-  c "1) Choose audio output"
+  c "1) Connector or Expand"
+  echo "  1) Connector  a room: plays to this Pi's DAC (Raumfeld Connector 2)"
+  echo "  2) Expand     no audio: the Raumfeld host for your whole system (Raumfeld Expand 2)"
+  case "$(ask "Choice [1]: " 1 VC_DEVICE)" in 2|expand|Expand) DEVICE=expand ;; *) DEVICE=connector ;; esac
+  echo "  selected: $DEVICE"
+
   CARD=""; OVERLAY=""
+  if [ "$DEVICE" = expand ]; then :      # no audio output
+  else
+  c "1b) Choose audio output"
   if [ -n "${VC_CARD:-}" ]; then CARD="$VC_CARD"; echo "  (env) card $CARD"
   elif [ -n "${VC_OVERLAY:-}" ]; then OVERLAY="$VC_OVERLAY"; CARD=auto; echo "  (env) overlay $OVERLAY"
   else
@@ -98,9 +106,14 @@ if [ "$RESUME" = 0 ]; then
     esac
     echo "  selected: ${OVERLAY:+overlay $OVERLAY → }${CARD}"
   fi
+  fi
 
   SETUP="${VC_SETUP:-app}"   # app = set up with the Raumfeld app, like a real device; auto = without the app
-  if [ "$SETUP" = auto ]; then
+  # an Expand joins your system automatically; it becomes the host when you move the host to it in the app
+  [ "$DEVICE" = expand ] && SETUP=auto
+  if [ "$DEVICE" = expand ]; then
+    ROOM="${VC_ROOM:-Virtual Expand}"
+  elif [ "$SETUP" = auto ]; then
     c "2) Name"
     echo "This becomes the name of the room/player in the Raumfeld app (can also be changed later in the app)."
     ROOM=$(ask "Room name [Virtual Connector]: " "${VC_DEVNAME:-Virtual Connector}" VC_ROOM)
@@ -138,14 +151,14 @@ if [ "$RESUME" = 0 ]; then
   fi
 
   # keep the choices for the resume after the reboot
-  { echo "DEVNAME=$(printf %q "$DEVNAME")"; echo "ROOM=$(printf %q "$ROOM")"; echo "SYSID=$(printf %q "$SYSID")"
+  { echo "DEVICE=$(printf %q "$DEVICE")"; echo "DEVNAME=$(printf %q "$DEVNAME")"; echo "ROOM=$(printf %q "$ROOM")"; echo "SYSID=$(printf %q "$SYSID")"
     echo "SETUP=$(printf %q "$SETUP")"
     echo "CARD=$(printf %q "$CARD")"; echo "OVERLAY=$(printf %q "$OVERLAY")"
     echo "REGISTER=$(printf %q "$REGISTER")"; echo "HOSTIP=$(printf %q "$HOSTIP")"; } > "$CONF"
 
   BC=$(bootcfg)
   # with a DAC (HAT overlay or external/USB card) switch off the onboard jack, unless VC_KEEP_ONBOARD=1
-  if [ -z "${VC_KEEP_ONBOARD:-}" ] && { [ -n "$OVERLAY" ] || { [ "$CARD" != auto ] && [ "$(card_kind "$CARD")" = external ]; }; }; then
+  if [ "$DEVICE" != expand ] && [ -z "${VC_KEEP_ONBOARD:-}" ] && { [ -n "$OVERLAY" ] || { [ "$CARD" != auto ] && [ "$(card_kind "$CARD")" = external ]; }; }; then
     if grep -q "^dtparam=audio=on" "$BC"; then sed -i 's/^dtparam=audio=on/dtparam=audio=off/' "$BC"
     elif ! grep -q "^dtparam=audio=" "$BC"; then echo "dtparam=audio=off" >> "$BC"; fi
     echo "  onboard audio switched off in $BC (you are using a DAC; takes effect after the next reboot)"
@@ -181,8 +194,14 @@ fi
 
 # ---------- Phase 2: install (inline, or via the resume after the reboot) ----------
 [ -f "$CONF" ] && . "$CONF"
-: "${DEVNAME:=Virtual Connector}"; : "${ROOM:=$DEVNAME}"; : "${SYSID:=}"; : "${CARD:=}"; : "${OVERLAY:=}"
-: "${REGISTER:=1}"; : "${HOSTIP:=}"; : "${SETUP:=app}"
+: "${DEVICE:=connector}"; : "${DEVNAME:=Virtual Connector}"; : "${ROOM:=$DEVNAME}"; : "${SYSID:=}"; : "${CARD:=}"
+: "${OVERLAY:=}"; : "${REGISTER:=1}"; : "${HOSTIP:=}"; : "${SETUP:=app}"
+if [ "$DEVICE" = expand ]; then ROOT=/opt/rfexpand; HWID=15; MODEL="Expand 2"
+else ROOT=/opt/rfconnector; HWID=9; MODEL="Connector 2"; fi
+if [ "$DEVICE" = expand ]; then
+  printf 'VC_DEVICE=expand\n' > "$TOOLS/vc.conf"
+  echo "  Expand (no audio) -> $TOOLS/vc.conf"
+else
 # store the chosen audio output by card NAME (after an overlay choice: the new DAC after the reboot)
 case "$CARD" in
   ''|auto)  CARD=$(auto_card) ;;
@@ -197,8 +216,9 @@ fi
 # VC_MAXDB = level at app volume 100: -6 dB brings the DAC in line with other Raumfeld rooms
 printf 'VC_CARD=%q\nVC_MAXDB=%q\n' "$CARD" "${VC_MAXDB:--6}" > "$TOOLS/vc.conf"
 echo "  audio output: $CARD ($(card_kind "$CARD")) -> $TOOLS/vc.conf"
+fi
 
-c "4) Packages + firmware (Connector 2 / HWID $HWID) from Teufel"
+c "4) Packages + firmware ($MODEL / HWID $HWID) from Teufel"
 apt-get install -y -qq python3-dbus python3-gi xz-utils curl alsa-utils >/dev/null 2>&1 || true
 if [ -d "$ROOT/raumfeld" ]; then echo "  rootfs already present — skipping."; else
   mkdir -p "$ROOT"
@@ -213,7 +233,7 @@ for f in $FILES; do fetch "$f" "$TOOLS/$f"; done
 chmod +x "$TOOLS"/*.sh
 for s in $SERVICES; do fetch "$s" "/etc/systemd/system/$s"; done
 
-c "6) Name (audio -> $CARD)"
+c "6) Name"
 mkdir -p "$ROOT/var/raumfeld-1.0"
 printf '[GLOBAL]\nrenderer-name=%s\n' "$DEVNAME" > "$ROOT/var/raumfeld-1.0/renderer-config.ini"
 # the model label, the hosts clean-up and the firmware-update hook are applied by vc-up.sh on every start
@@ -230,7 +250,7 @@ if [ -z "${VC_KEEP_WIFI_POWERSAVE:-}" ] && [ -d /etc/NetworkManager/conf.d ]; th
   echo "  WiFi power save switched off (VC_KEEP_WIFI_POWERSAVE=1 to keep it)"
 fi
 
-c "8) Register as a room (the system-id is adopted automatically from your Raumfeld host)"
+c "8) Join your Raumfeld system (the system-id is adopted automatically from your Raumfeld host)"
 APPSETUP=0
 if [ -f "$ROOT/var/raumfeld-1.0/device-role.json" ]; then
   echo "  already registered — skipping"
@@ -254,6 +274,13 @@ systemctl disable $RESUME_SVC >/dev/null 2>&1 || true; rm -f /etc/systemd/system
 
 c "DONE"
 IP=$(ip -4 -o addr show "$(ip route|awk '/^default/{print $5;exit}')" 2>/dev/null | awk '{print $4}' | cut -d/ -f1)
+if [ "$DEVICE" = expand ]; then
+  echo "Virtual Expand is running (IP ${IP:-?}) and starts automatically after a reboot."
+  echo "To make it your Raumfeld host: in the Raumfeld app, change the host configuration and pick the"
+  echo "Raumfeld Expand (switch a real Expand off first, the app shows both under the same name)."
+  echo "TIP: give the Pi a fixed IP (DHCP reservation) and a cable: your whole Raumfeld system depends on its host."
+  exit 0
+fi
 echo "Virtual Connector '$DEVNAME' is running (IP ${IP:-?}), audio -> $CARD ($(card_kind "$CARD")), starts automatically after a reboot."
 echo "Different audio output later? Change VC_CARD in $TOOLS/vc.conf and run: sudo systemctl restart vc-connector"
 echo "TIP: give the Pi a fixed IP (DHCP reservation) to avoid rediscovery hiccups."
