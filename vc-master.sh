@@ -1,6 +1,6 @@
 #!/bin/bash
 # Start master-process in the chroot (virtualised), with a session bus + key creator.
-# Meant to run detached:  sudo setsid bash /opt/virtualtools/vc-master.sh </dev/null >/tmp/vc-master.log 2>&1 &
+# Meant to run detached:  sudo setsid bash /opt/virtualtools/vc-master.sh </dev/null >>/tmp/vc-master.log 2>&1 &
 TOOLS=${TOOLS:-/opt/virtualtools}
 . "$TOOLS/vc-device.sh" 2>/dev/null || { ROOT=${ROOT:-/opt/rfconnector}; HWID=9; }   # ROOT, HWID (Connector or Expand)
 exec chroot "$ROOT" /usr/bin/env -i \

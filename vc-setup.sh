@@ -58,7 +58,8 @@ echo "== starting the stack =="
 bash "$TOOLS/vc-up.sh" >/dev/null 2>&1
 for n in master-process renderer renderer.bin stream-decoder; do pkill -9 -x "$n" 2>/dev/null; done
 sleep 2
-setsid bash "$TOOLS/vc-master.sh" </dev/null >"$LOG" 2>&1 &
+: > "$LOG"
+setsid bash "$TOOLS/vc-master.sh" </dev/null >>"$LOG" 2>&1 &   # append: vc-ip-watch truncates it
 waitfor "waiting-for-setup" 60 || echo "  (no waiting-for-setup seen yet — continuing anyway)"
 sleep 5
 

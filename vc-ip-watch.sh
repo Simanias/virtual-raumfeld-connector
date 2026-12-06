@@ -4,6 +4,7 @@
 # at start-up; if it changes they are bound to a dead address -> SSDP/subscribe errors and the
 # device disappears from the app/HA/MA. This watcher then restarts vc-connector, which binds to the
 # current IP again. With a FIXED IP nothing changes, so it never restarts anything.
+# It also keeps /tmp/vc-master.log small (a host logs ~1 GB a day; on a Pi /tmp is RAM).
 set -u
 FIXED_IFACE=${IFACE:-}       # follow the default route unless IFACE is given (cable <-> WiFi changes count too)
 last=""
@@ -12,7 +13,13 @@ last=""
 setup_ap(){ nmcli -t -f NAME con show --active 2>/dev/null | grep -qx "vc-setup-ap"; }
 TOOLS=${TOOLS:-/opt/virtualtools}
 . "$TOOLS/vc-device.sh" 2>/dev/null || { ROOT=${ROOT:-/opt/rfconnector}; HWID=9; }   # ROOT, HWID (Connector or Expand)
+MLOG=/tmp/vc-master.log
+LOGMAX=$(( ${VC_LOG_MAX_MB:-20} * 1024 * 1024 ))
+# the firmware writes with O_APPEND, so truncating in place is safe; the last half is kept in .1
+cap_log(){ local s; s=$(stat -c %s "$MLOG" 2>/dev/null) || return 0; [ "$s" -gt "$LOGMAX" ] || return 0
+  tail -c $(( LOGMAX / 2 )) "$MLOG" > "$MLOG.1"; : > "$MLOG"; }
 while true; do
+  cap_log
   # firmware update started from the Raumfeld app: our kexec stand-in left a request (see vc-up.sh)
   if [ -f "$ROOT/tmp/vc-update-request" ] && ! systemctl -q is-active vc-firmware-update; then
     logger -t vc-ip-watch "firmware update requested; running vc-update.sh"
