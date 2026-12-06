@@ -67,7 +67,14 @@ Expand 2 firmware (hardware id 15) on a Pi: a wired host with plenty of memory, 
   and channel). The Pi doesn't: it tells the firmware that network is up but starts nothing, so those
   settings have no effect.
 - A Pi is either a Connector or an Expand, not both: they are two separate firmwares.
-- Logs: `/tmp/vc-master.log` (all host processes: config service, music library, stream relay).
+- Logs: `/tmp/vc-master.log` (all host processes: config service, music library, stream relay). A
+  host logs about 1 GB a day, so `vc-ip-watch` keeps it under 20 MB (`VC_LOG_MAX_MB`), plus the older
+  half in `vc-master.log.1`. The Connector's log is kept small the same way.
+
+- Teufel's music library (`meta-server`) **leaks memory**: about 45 MB a day, even when nothing plays.
+  Between 04:00 and 05:00, if it has grown past 250 MB (`VC_META_MAX_MB` in `vc.conf`) and nothing is
+  streaming, `vc-ip-watch` stops it and master-process starts it again within seconds. The library is
+  then unavailable for about 30 seconds; rooms, playback and the rest of the host carry on.
 - Firmware updates, rollback and `vc-down.sh` work as for the Connector; the folders are `/opt/rfexpand`,
   `/opt/rfexpand.prev`.
 

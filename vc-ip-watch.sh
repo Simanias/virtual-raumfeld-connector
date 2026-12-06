@@ -4,7 +4,8 @@
 # at start-up; if it changes they are bound to a dead address -> SSDP/subscribe errors and the
 # device disappears from the app/HA/MA. This watcher then restarts vc-connector, which binds to the
 # current IP again. With a FIXED IP nothing changes, so it never restarts anything.
-# It also keeps /tmp/vc-master.log small (a host logs ~1 GB a day; on a Pi /tmp is RAM).
+# It also keeps /tmp/vc-master.log small (a host logs ~1 GB a day; on a Pi /tmp is RAM), and on a
+# host it restarts Teufel's meta-server at night once it grew too big (it leaks ~45 MB a day).
 set -u
 FIXED_IFACE=${IFACE:-}       # follow the default route unless IFACE is given (cable <-> WiFi changes count too)
 last=""
@@ -18,8 +19,25 @@ LOGMAX=$(( ${VC_LOG_MAX_MB:-20} * 1024 * 1024 ))
 # the firmware writes with O_APPEND, so truncating in place is safe; the last half is kept in .1
 cap_log(){ local s; s=$(stat -c %s "$MLOG" 2>/dev/null) || return 0; [ "$s" -gt "$LOGMAX" ] || return 0
   tail -c $(( LOGMAX / 2 )) "$MLOG" > "$MLOG.1"; : > "$MLOG"; }
+# meta-server (the host's library) leaks memory, also when idle. Between 04:00 and 05:00, at most
+# once a day, if it is above VC_META_MAX_MB and nothing is streaming, stop it: master-process starts
+# it again within seconds (the library is unavailable for ~30 s; playback is not touched).
+META_MAX=$(( ${VC_META_MAX_MB:-250} * 1024 ))   # kB
+meta_day=""
+meta_trim(){
+  [ "$(date +%H)" = 04 ] && [ "$(date +%F)" != "$meta_day" ] || return 0
+  local p q rss=0
+  for q in $(pgrep -x meta-server); do [ "$(readlink /proc/$q/root)" = "$ROOT" ] && p=$q; done
+  [ -n "${p:-}" ] && rss=$(awk '/^Rss:/{print $2}' /proc/$p/smaps_rollup 2>/dev/null)
+  [ "${rss:-0}" -gt "$META_MAX" ] || { meta_day=$(date +%F); return 0; }
+  # streaming makes stream-relay log many lines a second; a handful (device lost/found) is not streaming
+  [ "$(tail -n 3000 "$MLOG" 2>/dev/null | grep -c " stream-relay:")" -gt 20 ] && return 0   # retry later
+  logger -t vc-ip-watch "meta-server uses $(( rss / 1024 )) MB (memory leak); restarting it"
+  kill -TERM "$p"; meta_day=$(date +%F)
+}
 while true; do
   cap_log
+  meta_trim
   # firmware update started from the Raumfeld app: our kexec stand-in left a request (see vc-up.sh)
   if [ -f "$ROOT/tmp/vc-update-request" ] && ! systemctl -q is-active vc-firmware-update; then
     logger -t vc-ip-watch "firmware update requested; running vc-update.sh"
