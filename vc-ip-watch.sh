@@ -5,7 +5,8 @@
 # device disappears from the app/HA/MA. This watcher then restarts vc-connector, which binds to the
 # current IP again. With a FIXED IP nothing changes, so it never restarts anything.
 # It also keeps /tmp/vc-master.log small (a host logs ~1 GB a day; on a Pi /tmp is RAM), and on a
-# host it restarts Teufel's meta-server at night once it grew too big (it leaks ~45 MB a day).
+# host it restarts Teufel's meta-server and web-service at night once they grew too big (both leak).
+# If vc-connector still fails (OOM kill), it is started again.
 set -u
 FIXED_IFACE=${IFACE:-}       # follow the default route unless IFACE is given (cable <-> WiFi changes count too)
 last=""
@@ -19,25 +20,35 @@ LOGMAX=$(( ${VC_LOG_MAX_MB:-20} * 1024 * 1024 ))
 # the firmware writes with O_APPEND, so truncating in place is safe; the last half is kept in .1
 cap_log(){ local s; s=$(stat -c %s "$MLOG" 2>/dev/null) || return 0; [ "$s" -gt "$LOGMAX" ] || return 0
   tail -c $(( LOGMAX / 2 )) "$MLOG" > "$MLOG.1"; : > "$MLOG"; }
-# meta-server (the host's library) leaks memory, also when idle. Between 04:00 and 05:00, at most
-# once a day, if it is above VC_META_MAX_MB and nothing is streaming, stop it: master-process starts
-# it again within seconds (the library is unavailable for ~30 s; playback is not touched).
+# Two of Teufel's host processes leak memory, also when idle: meta-server (the library, ~45 MB a
+# day) and web-service (~150 MB a day: every session-less /ping, e.g. from Music Assistant every
+# 3.5 s, creates a session that is never freed). Between 04:00 and 05:00, at most once a day per
+# process, if it is above its limit (Rss+Swap) and nothing is streaming, stop it: master-process
+# starts it again within seconds (meta-server: library away ~30 s; web-service: ~4 s; playback is
+# not touched). On 2026-12-13 web-service (1.1 GB) got the whole stack OOM-killed.
 META_MAX=$(( ${VC_META_MAX_MB:-250} * 1024 ))   # kB
-meta_day=""
-meta_trim(){
-  [ "$(date +%H)" = 04 ] && [ "$(date +%F)" != "$meta_day" ] || return 0
-  local p q rss=0
-  for q in $(pgrep -x meta-server); do [ "$(readlink /proc/$q/root)" = "$ROOT" ] && p=$q; done
-  [ -n "${p:-}" ] && rss=$(awk '/^Rss:/{print $2}' /proc/$p/smaps_rollup 2>/dev/null)
-  [ "${rss:-0}" -gt "$META_MAX" ] || { meta_day=$(date +%F); return 0; }
+WEB_MAX=$(( ${VC_WEB_MAX_MB:-250} * 1024 ))     # kB
+declare -A trim_day=()
+trim(){   # trim <process name> <limit in kB>
+  local name=$1 max=$2 p="" q kb=0
+  [ "$(date +%H)" = 04 ] && [ "$(date +%F)" != "${trim_day[$name]:-}" ] || return 0
+  for q in $(pgrep -x "$name"); do [ "$(readlink /proc/$q/root)" = "$ROOT" ] && p=$q; done
+  [ -n "$p" ] && kb=$(awk '/^(Rss|Swap):/{s+=$2} END{print s+0}' /proc/$p/smaps_rollup 2>/dev/null)
+  [ "${kb:-0}" -gt "$max" ] || { trim_day[$name]=$(date +%F); return 0; }
   # streaming makes stream-relay log many lines a second; a handful (device lost/found) is not streaming
   [ "$(tail -n 3000 "$MLOG" 2>/dev/null | grep -c " stream-relay:")" -gt 20 ] && return 0   # retry later
-  logger -t vc-ip-watch "meta-server uses $(( rss / 1024 )) MB (memory leak); restarting it"
-  kill -TERM "$p"; meta_day=$(date +%F)
+  logger -t vc-ip-watch "$name uses $(( kb / 1024 )) MB (memory leak); restarting it"
+  kill -TERM "$p"; trim_day[$name]=$(date +%F)
 }
 while true; do
   cap_log
-  meta_trim
+  trim meta-server "$META_MAX"
+  trim web-service "$WEB_MAX"
+  # if the stack still died (e.g. OOM kill), bring it back instead of leaving it failed
+  if systemctl -q is-failed vc-connector; then
+    logger -t vc-ip-watch "vc-connector failed; restarting it"
+    systemctl reset-failed vc-connector; systemctl start vc-connector
+  fi
   # firmware update started from the Raumfeld app: our kexec stand-in left a request (see vc-up.sh)
   if [ -f "$ROOT/tmp/vc-update-request" ] && ! systemctl -q is-active vc-firmware-update; then
     logger -t vc-ip-watch "firmware update requested; running vc-update.sh"

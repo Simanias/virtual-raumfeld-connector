@@ -71,10 +71,18 @@ Expand 2 firmware (hardware id 15) on a Pi: a wired host with plenty of memory, 
   host logs about 1 GB a day, so `vc-ip-watch` keeps it under 20 MB (`VC_LOG_MAX_MB`), plus the older
   half in `vc-master.log.1`. The Connector's log is kept small the same way.
 
-- Teufel's music library (`meta-server`) **leaks memory**: about 45 MB a day, even when nothing plays.
-  Between 04:00 and 05:00, if it has grown past 250 MB (`VC_META_MAX_MB` in `vc.conf`) and nothing is
-  streaming, `vc-ip-watch` stops it and master-process starts it again within seconds. The library is
-  then unavailable for about 30 seconds; rooms, playback and the rest of the host carry on.
+- Two of Teufel's host processes **leak memory**, even when nothing plays:
+  - the music library (`meta-server`): about 45 MB a day;
+  - the web service (`web-service`, port 47365): about 150 MB a day when something polls its `/ping`
+    without a session, as Music Assistant does every 3.5 seconds — every request opens a new session
+    that is never freed. Left alone it fills 1 GB in under a week, and the kernel then kills the whole
+    host stack (out of memory).
+
+  Between 04:00 and 05:00, if one of them has grown past 250 MB (memory plus swap; `VC_META_MAX_MB` and
+  `VC_WEB_MAX_MB` in `vc.conf`) and nothing is streaming, `vc-ip-watch` stops it and master-process
+  starts it again within seconds. The library is then unavailable for about 30 seconds, the web service
+  for about 4; rooms, playback and the rest of the host carry on. Should the stack still die,
+  `vc-ip-watch` starts `vc-connector` again instead of leaving it failed.
 - Firmware updates, rollback and `vc-down.sh` work as for the Connector; the folders are `/opt/rfexpand`,
   `/opt/rfexpand.prev`.
 
